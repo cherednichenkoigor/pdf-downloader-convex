@@ -1,0 +1,25 @@
+{
+  "name": "pdf-downloader-convex",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "convex dev",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@browserbasehq/sdk": "^2.6.0",
+    "adm-zip": "^0.5.16",
+    "convex": "^1.31.2",
+    "dotenv": "^17.2.3",
+    "puppeteer-core": "^23.11.1"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^25.0.3",
+    "typescript": "^5.9.3"
+  }
+}
