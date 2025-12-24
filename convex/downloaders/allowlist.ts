@@ -3,7 +3,17 @@
  * Включает только проверенные домены.
  */
 export const ALLOWED_DOMAINS = [
+  "cell.com",
   "cureus.com",
+  "dovepress.com",
+  "elsevier.com",
+  "frontiersin.org",
+  "mdpi.com",
+  "medicaljournalssweden.se",
+  "nature.com",
+  "sciencedirect.com",
+  "tandfonline.com",
+  "zenodo.org",
 ];
 
 /**
@@ -15,7 +25,9 @@ export function isDomainAllowed(url: string): boolean {
     const hostname = urlObj.hostname.toLowerCase();
 
     return ALLOWED_DOMAINS.some(domain =>
-      hostname === domain || hostname.endsWith("." + domain)
+      hostname === domain ||
+      hostname === `www.${domain}` ||
+      hostname.endsWith("." + domain)
     );
   } catch (e) {
     return false;

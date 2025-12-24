@@ -3,155 +3,162 @@
 import puppeteer, { Page } from "puppeteer-core";
 import { Browserbase } from "@browserbasehq/sdk";
 import AdmZip from "adm-zip";
+import { getStrategyForUrl } from "../downloaders";
 
-export class BrowserService {
-  private apiKey: string;
-  private projectId: string;
+// ========== КОНФИГУРАЦИЯ ==========
+const BB_API_KEY = process.env.BROWSERBASE_API_KEY!;
+const BB_PROJECT_ID = process.env.BROWSERBASE_PROJECT_ID!;
 
-  constructor() {
-    this.apiKey = process.env.BROWSERBASE_API_KEY!;
-    this.projectId = process.env.BROWSERBASE_PROJECT_ID!;
+const POLL_MAX_ATTEMPTS = 8; // Достаточно для большинства скачиваний
+const POLL_BASE_DELAY_MS = 1500; // Начинаем с 1.5с
+const POLL_MAX_DELAY_MS = 3000; // Не ждем больше 3с между проверками
+const PAGE_LOAD_TIMEOUT_MS = 8000; // Сокращаем время ожидания загрузки до 8с
+const BLOCKED_RESOURCE_TYPES = new Set(['image', 'media', 'font', 'video']);
+const BLOCKED_DOMAINS = ['analytics', 'facebook', 'google-analytics'];
 
-    if (!this.apiKey || !this.projectId) {
-      throw new Error("Missing BROWSERBASE_API_KEY or BROWSERBASE_PROJECT_ID");
+const COMMON_HEADERS = {
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+  'Upgrade-Insecure-Requests': '1',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+  'Sec-Fetch-User': '?1',
+};
+
+/**
+ * Блокировка ненужных ресурсов для экономии времени и трафика.
+ */
+async function setupResourceBlocking(page: Page) {
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    const resourceType = req.resourceType();
+    const url = req.url().toLowerCase();
+
+    const isUseless = BLOCKED_RESOURCE_TYPES.has(resourceType) ||
+      BLOCKED_DOMAINS.some(domain => url.includes(domain));
+
+    isUseless ? req.abort() : req.continue();
+  });
+}
+
+/**
+ * Безопасный переход на страницу, игнорирующий ошибки навигации при скачивании.
+ */
+export async function safeGoto(page: Page, url: string) {
+  try {
+    const response = await page.goto(url, {
+      waitUntil: 'domcontentloaded',
+      timeout: PAGE_LOAD_TIMEOUT_MS
+    });
+    if (response && !response.ok()) {
+      // Игнорируем некоторые ошибки (например, 403 на некоторых страницах, если там все равно есть мета-теги)
+      // Но для начала лучше логировать
+      console.log(`Page navigation status: ${response.status()}`);
     }
+  } catch (e: any) {
+    if (!e.message.includes('net::ERR_ABORTED')) throw e;
+    console.log("Navigation aborted (expected for downloads)");
+  }
+}
+
+/**
+ * Ожидание появления скачанного файла в сессии Browserbase с exponential backoff.
+ */
+async function pollForDownload(bb: Browserbase, sessionId: string) {
+  console.log("Polling for downloaded file...");
+
+  for (let i = 0; i < POLL_MAX_ATTEMPTS; i++) {
+    try {
+      const downloadsResponse = await bb.sessions.downloads.list(sessionId);
+      const arrayBuffer = await downloadsResponse.arrayBuffer();
+
+      if (arrayBuffer && arrayBuffer.byteLength > 0) {
+        const zip = new AdmZip(Buffer.from(arrayBuffer));
+        const entries = zip.getEntries();
+
+        if (entries.length > 0) {
+          const file = entries[0];
+          console.log(`✓ File retrieved: ${file.entryName} (${file.header.size} bytes)`);
+          return {
+            buffer: file.getData(),
+            headers: {
+              'content-type': 'application/pdf',
+              'content-length': file.header.size.toString()
+            }
+          };
+        }
+      }
+    } catch (e: any) {
+      console.log(`Poll attempt ${i + 1}/${POLL_MAX_ATTEMPTS} failed: ${e.message}`);
+    }
+
+    // Exponential backoff: 1.5s -> 3s -> 3s (capped at POLL_MAX_DELAY_MS)
+    const delay = Math.min(POLL_BASE_DELAY_MS * Math.pow(2, i), POLL_MAX_DELAY_MS);
+    console.log(`Waiting ${delay}ms before next attempt...`);
+    await new Promise(r => setTimeout(r, delay));
   }
 
-  async downloadFile(
-    url: string,
-    interaction?: (page: Page) => Promise<void>
-  ): Promise<{ buffer: Buffer; headers: Record<string, string> }> {
-    const bb = new Browserbase({ apiKey: this.apiKey });
+  throw new Error(`Timeout: No PDF detected after ${POLL_MAX_ATTEMPTS} attempts (~24s total)`);
+}
 
-    console.log("Creating Browserbase session...");
-    const session = await bb.sessions.create({
-      projectId: this.projectId,
+/**
+ * Основная функция для скачивания файла (KISS version).
+ */
+export async function downloadFile(
+  url: string
+): Promise<{ buffer: Buffer; headers: Record<string, string> }> {
+  if (!BB_API_KEY || !BB_PROJECT_ID) {
+    throw new Error("Missing Browserbase API credentials");
+  }
+
+  const bb = new Browserbase({ apiKey: BB_API_KEY });
+  const session = await bb.sessions.create({
+    projectId: BB_PROJECT_ID
+  });
+  const browser = await puppeteer.connect({ browserWSEndpoint: session.connectUrl });
+
+  try {
+    const page = await browser.newPage();
+
+    // Устанавливаем реальный User-Agent и заголовки
+    await page.setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+    await page.setExtraHTTPHeaders(COMMON_HEADERS);
+
+    // Всегда блокируем ненужные ресурсы для оптимизации
+    await setupResourceBlocking(page);
+
+    // Настраиваем браузер на автоматическое скачивание
+    const client = await page.createCDPSession();
+    await client.send("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: "downloads"
     });
 
-    console.log(`Connecting to Browserbase session: ${session.id}`);
-    const browser = await puppeteer.connect({
-      browserWSEndpoint: session.connectUrl
-    });
+    // Определяем стратегию для трансформации URL (до загрузки)
+    const initialStrategy = getStrategyForUrl(url);
+    const targetUrl = initialStrategy.transformUrl ? initialStrategy.transformUrl(url) : url;
 
-    try {
-      const page = await browser.newPage();
+    console.log(`Starting download from: ${targetUrl} (Strategy: ${initialStrategy.name})`);
+    await safeGoto(page, targetUrl);
 
-      await page.setRequestInterception(true);
-      page.on('request', (req) => {
-        const type = req.resourceType();
-        const reqUrl = req.url();
-        if (['image', 'media', 'video'].includes(type) || reqUrl.includes('analytics') || reqUrl.includes('facebook')) {
-          req.abort();
-        } else {
-          req.continue();
-        }
-      });
+    // ПОСЛЕ ЗАГРУЗКИ: Переопределяем стратегию на случай редиректа
+    // Например, linkinghub -> cell.com. Нам нужна стратегия для Cell.
+    const finalUrl = page.url();
+    const finalStrategy = getStrategyForUrl(finalUrl);
 
-      const client = await page.createCDPSession();
-      await client.send("Browser.setDownloadBehavior", {
-        behavior: "allow",
-        downloadPath: "downloads",
-        eventsEnabled: true,
-      });
+    console.log(`Final page URL: ${finalUrl} (Applied strategy: ${finalStrategy.name})`);
 
-      console.log(`Navigating to URL: ${url}`);
+    // Выполняем взаимодействие финальной стратегии
+    await finalStrategy.interact(page);
 
-      // Настраиваем отслеживание загрузки
-      let downloadResolve: () => void;
-      let downloadReject: (err: Error) => void;
-      const downloadPromise = new Promise<void>((resolve, reject) => {
-        downloadResolve = resolve;
-        downloadReject = reject;
-      });
+    // Даем время на инициализацию скачивания после взаимодействия
+    console.log("Waiting 2s for download to initialize...");
+    await new Promise(r => setTimeout(r, 2000));
 
-      let isDone = false;
-      client.on('Browser.downloadProgress', (event: any) => {
-        if (isDone) return;
-        if (event.state === 'completed') {
-          console.log("Download completed event received");
-          isDone = true;
-          downloadResolve();
-        } else if (event.state === 'canceled') {
-          isDone = true;
-          downloadReject(new Error("Download canceled"));
-        }
-      });
-
-      const timeoutId = setTimeout(() => {
-        if (!isDone) {
-          isDone = true;
-          downloadReject(new Error("Download timeout: No file was detected within 10s"));
-        }
-      }, 10000); // 10s total timeout
-
-      try {
-        const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 7000 });
-        
-        // Если это не прямое скачивание (которое вызывает ERR_ABORTED),
-        // проверяем статус ответа. Если страница не загрузилась (404, 500 и т.д.),
-        // кидаем ошибку сразу, не дожидаясь таймаута скачивания.
-        if (response && !response.ok()) {
-          throw new Error(`Failed to load page: ${response.status()} ${response.statusText()}`);
-        }
-      } catch (e: any) {
-        // net::ERR_ABORTED обычно означает, что браузер начал скачивание файла
-        // и отменил навигацию на страницу. Это нормальное поведение.
-        if (e.message.includes('net::ERR_ABORTED')) {
-           console.log("Navigation aborted due to download start (expected)");
-        } else {
-          throw e; // Пробрасываем реальные ошибки навигации (например, 404)
-        }
-      }
-
-      if (interaction) {
-        console.log("Executing page interaction strategy...");
-        await interaction(page);
-      }
-
-      // Если после выполнения стратегии скачивание не началось в течение 1.5 секунд - выходим.
-      // Это предотвращает долгое ожидание на битых ссылках.
-      await new Promise(r => setTimeout(r, 1500));
-      if (!isDone) {
-          throw new Error("Strategy finished but no download was initiated (No PDF detected).");
-      }
-
-      console.log("Waiting for file to be ready in browser...");
-      await downloadPromise;
-      clearTimeout(timeoutId);
-
-    } finally {
-      await browser.close();
-      console.log("Browser closed.");
-    }
-
-    console.log("Retrieving downloaded files via API...");
-    for (let i = 0; i < 5; i++) { // Уменьшаем до 5 попыток
-      try {
-        const downloadsResponse = await bb.sessions.downloads.list(session.id);
-        const arrayBuffer = await downloadsResponse.arrayBuffer();
-
-        if (arrayBuffer && arrayBuffer.byteLength > 0) {
-          const zip = new AdmZip(Buffer.from(arrayBuffer));
-          const zipEntries = zip.getEntries();
-
-          if (zipEntries.length > 0) {
-            const fileEntry = zipEntries[0];
-            console.log(`Success! Extracted: ${fileEntry.entryName}`);
-            return {
-              buffer: fileEntry.getData(),
-              headers: {
-                'content-type': 'application/pdf',
-                'content-length': fileEntry.header.size.toString()
-              }
-            };
-          }
-        }
-      } catch (e) {
-        console.log(`API check ${i + 1} failed, retrying...`);
-      }
-      await new Promise(r => setTimeout(r, 1000));
-    }
-
-    throw new Error("Failed to retrieve file from Browserbase API (No files in session)");
+    return await pollForDownload(bb, session.id);
+  } finally {
+    await browser.close();
+    console.log("Browser session closed.");
   }
 }

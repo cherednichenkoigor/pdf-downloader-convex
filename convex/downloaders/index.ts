@@ -1,10 +1,11 @@
 import { DownloaderStrategy } from "./types";
 import { defaultDownloader } from "./default";
+import { tandfonlineDownloader } from "./tandfonline";
 
 // Сюда добавлять ТОЛЬКО специфичные стратегии для сайтов,
 // где универсальный метод (мета-теги) не работает.
 const STRATEGIES: DownloaderStrategy[] = [
-  // Например: sciencedirectDownloader,
+  tandfonlineDownloader,
 ];
 
 export function getStrategyForUrl(url: string): DownloaderStrategy {

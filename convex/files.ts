@@ -1,11 +1,12 @@
 import { internalMutation, query } from "./_generated/server";
 import { v } from "convex/values";
 
-// Мутация теперь доступна только из Action (через internal.files.saveFileRecord)
+// Мутация доступна только из Action (через internal.files.saveFileRecord)
 export const saveFileRecord = internalMutation({
   args: {
     storageId: v.string(),
     url: v.string(),
+    doi: v.optional(v.string()),
     name: v.string(),
     mimeType: v.string(),
     size: v.number(),
@@ -15,6 +16,28 @@ export const saveFileRecord = internalMutation({
       ...args,
       createdAt: Date.now(),
     });
+  },
+});
+
+// Получение файла по URL (для проверки на дубликаты)
+export const getFileByUrl = query({
+  args: { url: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("files")
+      .withIndex("by_url", (q) => q.eq("url", args.url))
+      .first();
+  },
+});
+
+// Получение файла по DOI
+export const getFileByDoi = query({
+  args: { doi: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("files")
+      .withIndex("by_doi", (q) => q.eq("doi", args.doi))
+      .first();
   },
 });
 
@@ -41,4 +64,3 @@ export const getFileUrl = query({
     return await ctx.storage.getUrl(args.storageId);
   },
 });
-

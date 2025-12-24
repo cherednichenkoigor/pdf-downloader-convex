@@ -12,10 +12,12 @@ import type * as actions_download from "../actions/download.js";
 import type * as downloaders_allowlist from "../downloaders/allowlist.js";
 import type * as downloaders_default from "../downloaders/default.js";
 import type * as downloaders_index from "../downloaders/index.js";
+import type * as downloaders_tandfonline from "../downloaders/tandfonline.js";
 import type * as downloaders_types from "../downloaders/types.js";
 import type * as files from "../files.js";
 import type * as http from "../http.js";
 import type * as lib_browser from "../lib/browser.js";
+import type * as lib_unpaywall from "../lib/unpaywall.js";
 
 import type {
   ApiFromModules,
@@ -28,10 +30,12 @@ declare const fullApi: ApiFromModules<{
   "downloaders/allowlist": typeof downloaders_allowlist;
   "downloaders/default": typeof downloaders_default;
   "downloaders/index": typeof downloaders_index;
+  "downloaders/tandfonline": typeof downloaders_tandfonline;
   "downloaders/types": typeof downloaders_types;
   files: typeof files;
   http: typeof http;
   "lib/browser": typeof lib_browser;
+  "lib/unpaywall": typeof lib_unpaywall;
 }>;
 
 /**
